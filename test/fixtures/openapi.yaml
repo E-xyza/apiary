@@ -1,0 +1,360 @@
+openapi: 3.1.0
+info:
+  title: Example API
+  version: "1.0"
+  description: |
+    Read access to the fleet's chat traces.
+
+    This document IS the router: Apical generates the routes from it, and
+    coerces and validates every parameter against what is declared here. A
+    path, a type, or a default stated in this file is stated nowhere else —
+    there is no second copy in Elixir to drift from it.
+
+    Every operation needs `Authorization: Bearer <key>`. Keys are minted in
+    the host's own UI, on the agents page; the plaintext is shown once and is
+    not recoverable.
+
+servers:
+  - url: /api/v1
+    description: API v1
+
+security:
+  - bearerAuth: []
+
+paths:
+  /agents:
+    get:
+      operationId: agents
+      tags:
+        - trace
+      summary: Every agent in the fleet
+      description: |
+        The entry point. The other operations take an agent id, and this is
+        what tells you one.
+      responses:
+        "200":
+          description: The fleet, by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agents:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Agent"
+                required: [agents]
+                additionalProperties: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /agents/{agent_id}/sessions:
+    get:
+      operationId: sessions
+      tags:
+        - trace
+      summary: One agent's sessions
+      description: |
+        Newest first, each with how many frames it holds — enough to tell a
+        real conversation from a session that was opened and abandoned.
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      responses:
+        "200":
+          description: The agent's sessions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agent:
+                    $ref: "#/components/schemas/Agent"
+                  sessions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SessionSummary"
+                required: [agent, sessions]
+                additionalProperties: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agent_id}/trace:
+    get:
+      operationId: trace
+      tags:
+        - trace
+      summary: One session's frames
+      description: |
+        A faithful dump: the stored frames, oldest first, as written. Not a
+        transcript and not an analysis — both can be derived from this, and
+        neither can be undone once a summary is all that was kept.
+
+        The host's own rows export as themselves. An `<agent-instructions>`
+        turn is stored in place of the assistant frame that carried it, one
+        for one, so the stored row IS the record of that turn.
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+        - name: session_id
+          in: query
+          required: false
+          description: |
+            Which session. Omitted, the agent's most recent one.
+          schema:
+            type: string
+            format: uuid
+        - name: include_blobs
+          in: query
+          required: false
+          description: |
+            Inline image and audio bytes are replaced by a placeholder
+            giving their size unless this is true. A screenshot lands in the
+            payload whole and there is no size cap on one.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: The session's frames.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agent:
+                    $ref: "#/components/schemas/Agent"
+                  session:
+                    $ref: "#/components/schemas/Session"
+                  messages:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Message"
+                required: [agent, session, messages]
+                additionalProperties: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /agents/{agent_id}/calendar:
+    get:
+      operationId: calendar
+      tags:
+        - calendar
+      summary: One agent's calendar, from now on
+      description: |
+        What is still ahead: every event that has not started yet, and
+        every recurring commitment still running, expanded into its
+        occurrences.
+
+        A calendar's past is unbounded and is not what anyone reading a
+        dump is looking at, so it is left out. Recurrences are expanded
+        to a fixed horizon, because an open-ended rule has infinitely
+        many occurrences and there is no honest answer to "all of them".
+
+        Scoped to ONE agent, unlike the calendar itself — the shared,
+        fleet-wide view is the UI's, not this endpoint's.
+
+        Every field as stored. `commute_starts_at` is present and null
+        when there is no travel rather than being omitted: absent and
+        null are different answers to "does this have travel time", and
+        the hatching in the week view is driven by exactly that field.
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      responses:
+        "200":
+          description: The agent's upcoming events.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agent:
+                    $ref: "#/components/schemas/Agent"
+                  events:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CalendarEvent"
+                required: [agent, events]
+                additionalProperties: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+
+  parameters:
+    AgentId:
+      name: agent_id
+      in: path
+      required: true
+      description: The agent, by id. List them at `/agents`.
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    Unauthorized:
+      description: |
+        Missing, malformed, unknown, or expired key. Identical for all of
+        them: which it was is not a caller's business to learn.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: |
+        No such agent or session. Deliberately undifferentiated — a caller
+        holding a key may know the request failed, not enumerate what
+        exists.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+      required: [error]
+      additionalProperties: false
+
+    Agent:
+      type: object
+      description: |
+        Identification only. `root_path` and `system_prompt` are absent on
+        purpose: they are about the machine the host runs on, not about the
+        conversation.
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        agent_type:
+          enum: [code, assistant]
+        model:
+          type: ["string", "null"]
+          description: Null when the agent takes the account default.
+      required: [id, name, agent_type, model]
+      additionalProperties: false
+
+    CalendarEvent:
+      type: object
+      description: |
+        One event as stored, or one occurrence as generated. An
+        occurrence has no `id` — it has no row behind it — and carries
+        `recurrence_id` plus `recurrence_at` instead, which together
+        are how you refer to one.
+      properties:
+        id:
+          type: ["string", "null"]
+          description: Null on a generated occurrence.
+        title:
+          type: string
+        agent:
+          type: string
+          description: The agent responsible for it.
+        starts_at:
+          type: string
+          format: date-time
+          description: When the event itself begins.
+        commute_starts_at:
+          type: ["string", "null"]
+          format: date-time
+          description: |
+            When you set off. Null when there is no travel. The calendar
+            draws a box from here when it is set, since this is when the
+            commitment starts costing time.
+        ends_at:
+          type: ["string", "null"]
+          format: date-time
+        all_day:
+          type: boolean
+        location:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+        recurrence_id:
+          type: ["string", "null"]
+          description: The rule that generated this, if it was generated.
+        recurrence_at:
+          type: ["string", "null"]
+          format: date-time
+          description: Which occurrence, by the start the rule produced.
+      required:
+        - id
+        - title
+        - agent
+        - starts_at
+        - commute_starts_at
+        - ends_at
+        - all_day
+        - location
+        - notes
+        - recurrence_id
+        - recurrence_at
+      additionalProperties: false
+
+    Session:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The CLI-assigned session id, not one the host minted.
+        inserted_at:
+          type: string
+          format: date-time
+      required: [id, inserted_at]
+      additionalProperties: false
+
+    SessionSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        inserted_at:
+          type: string
+          format: date-time
+        message_count:
+          type: integer
+          minimum: 0
+      required: [id, inserted_at, message_count]
+      additionalProperties: false
+
+    Message:
+      type: object
+      description: |
+        One stored frame. `message` is the payload as written, so it is
+        deliberately unconstrained: CeCe's whole vocabulary, the host's own
+        rows, and whatever a future CLI sends. Constraining it would make
+        the export lossy the first time the CLI added a field, which is the
+        failure the dump exists to avoid. Everything around it is the host's
+        own bookkeeping, and is constrained.
+      properties:
+        id:
+          type: string
+          description: |
+            The Claude envelope uuid, or one the host minted for a frame that
+            arrived without one.
+        origin:
+          type: ["string", "null"]
+          enum: [cli, human, tool_call, agent, triggered, null]
+          description: |
+            Where the frame came from. Null means unknown — never guessed.
+        inserted_at:
+          type: string
+          format: date-time
+        message: true
+      required: [id, origin, inserted_at, message]
+      additionalProperties: false

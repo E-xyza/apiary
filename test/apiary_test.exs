@@ -57,6 +57,60 @@ defmodule ApiaryTest do
     )
   end
 
+  defmodule CheckedClient do
+    @moduledoc false
+    require Apiary
+
+    Apiary.functions_from_string(
+      """
+      openapi: 3.1.0
+      info:
+        title: Checked
+        version: "1.0"
+      servers:
+        - url: https://routes.example.test
+      paths:
+        /matrix:
+          post:
+            operationId: computeMatrix
+            parameters:
+              - name: units
+                in: query
+                schema:
+                  enum: [metric, imperial]
+              - name: note
+                in: query
+              - $ref: "#/components/parameters/Limit"
+            requestBody:
+              content:
+                application/json:
+                  schema:
+                    $ref: "#/components/schemas/Matrix"
+            responses:
+              "200":
+                description: ok
+      components:
+        parameters:
+          Limit:
+            name: limit
+            in: query
+            schema:
+              type: integer
+              maximum: 100
+        schemas:
+          Matrix:
+            type: object
+            required: [origins]
+            properties:
+              origins:
+                type: array
+                items:
+                  type: string
+      """,
+      content_type: "application/yaml"
+    )
+  end
+
   setup do
     test = self()
 
@@ -117,6 +171,78 @@ defmodule ApiaryTest do
                Client.computeMatrix(context, %{nope: "x", project: "foo", body: %{}}, plug: plug)
 
       assert Exception.message(exception) =~ "nope"
+    end
+  end
+
+  describe "schema checking" do
+    # A request that the document already says is wrong would only be
+    # refused upstream, possibly after billing. So it is refused here,
+    # before anything is sent.
+
+    test "sends a body and query params that match their schemas", %{
+      plug: plug,
+      context: context
+    } do
+      {:ok, _} =
+        CheckedClient.computeMatrix(
+          context,
+          %{units: "metric", body: %{"origins" => ["a"]}},
+          plug: plug
+        )
+
+      assert sent().body_params == %{"origins" => ["a"]}
+    end
+
+    test "refuses a body that does not match, following its $ref", %{
+      plug: plug,
+      context: context
+    } do
+      assert {:error, exception} =
+               CheckedClient.computeMatrix(context, %{body: %{"origins" => "a"}}, plug: plug)
+
+      assert Exception.message(exception) =~ "body"
+      refute_received {:conn, _}
+    end
+
+    test "refuses a query param that does not match", %{plug: plug, context: context} do
+      assert {:error, exception} =
+               CheckedClient.computeMatrix(
+                 context,
+                 %{units: "furlongs", body: %{"origins" => []}},
+                 plug: plug
+               )
+
+      assert Exception.message(exception) =~ "units"
+      refute_received {:conn, _}
+    end
+
+    test "checks a query param defined by $ref against its schema", %{
+      plug: plug,
+      context: context
+    } do
+      # The schema lives under the components entry the $ref names, not
+      # under the operation, so finding it means following the ref.
+      {:ok, _} =
+        CheckedClient.computeMatrix(context, %{limit: 10, body: %{"origins" => []}}, plug: plug)
+
+      assert sent().query_params == %{"limit" => "10"}
+
+      assert {:error, exception} =
+               CheckedClient.computeMatrix(
+                 context,
+                 %{limit: 500, body: %{"origins" => []}},
+                 plug: plug
+               )
+
+      assert Exception.message(exception) =~ "limit"
+      refute_received {:conn, _}
+    end
+
+    test "leaves a query param with no schema unchecked", %{plug: plug, context: context} do
+      {:ok, _} =
+        CheckedClient.computeMatrix(context, %{note: 42, body: %{"origins" => []}}, plug: plug)
+
+      assert sent().query_params == %{"note" => "42"}
     end
   end
 end

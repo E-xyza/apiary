@@ -30,6 +30,7 @@ defmodule Apiary.MixProject do
       {:json_ptr, "~> 1.3"},
       {:yaml_elixir, "~> 2.9"},
       {:protoss, "~> 1.1.0"},
+      {:exonerate, "~> 1.2", runtime: false},
       # Req's `plug:` test adapter
       {:plug, "~> 1.16", only: :test}
     ]

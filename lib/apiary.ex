@@ -83,8 +83,45 @@ defmodule Apiary do
     document = Document.from_string!(string, content_type: content_type)
 
     for {operation_id, operation} <- document.operations do
+      # One Exonerate validator per checked key, named after its operation
+      # and key. Each starts at its schema's pointer inside the WHOLE
+      # document, so a `$ref` to `#/components/...` resolves.
+      checks =
+        for {key, pointer} <- operation.schemas do
+          {key, :"#{operation_id}/#{key}", pointer}
+        end
+
+      validators =
+        for {_key, name, pointer} <- checks do
+          quote do
+            Exonerate.function_from_string(:defp, unquote(name), unquote(string),
+              entrypoint: unquote(pointer),
+              content_type: unquote(content_type),
+              decoders: [{"application/yaml", :yamerl}]
+            )
+          end
+        end
+
+      # Only a supplied value is checked. A missing required one is
+      # refused by Apiary.Operation.request/2 instead.
+      calls =
+        for {key, name, _pointer} <- checks do
+          quote do
+            if Map.has_key?(params, unquote(key)) do
+              Apiary.Operation.check!(
+                unquote(key),
+                unquote(name)(Map.fetch!(params, unquote(key)))
+              )
+            end
+          end
+        end
+
       quote do
+        require Exonerate
+        unquote_splicing(validators)
+
         def unquote(operation_id)(context, params \\ %{}, opts \\ []) do
+          unquote_splicing(calls)
           operation = unquote(Macro.escape(operation))
 
           operation

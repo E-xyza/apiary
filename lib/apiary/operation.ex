@@ -6,9 +6,13 @@ defmodule Apiary.Operation do
   `body` is the request body's media type, or nil when the operation
   declares none.  Currently only application/json and application/x-www-urlencoded
   are supported.
+
+  `schemas` maps a key of the caller's params -- a query parameter's name,
+  or `:body` -- to the JSON pointer of the schema it must match. Only the
+  JSON body and query parameters that declare a `schema` appear here.
   """
 
-  @enforce_keys ~w[operation_id verb path server required optional body body_required]a
+  @enforce_keys ~w[operation_id verb path server required optional body body_required schemas]a
   defstruct @enforce_keys
 
   @type verb :: :get | :put | :post | :delete | :options | :head | :patch | :trace
@@ -23,7 +27,8 @@ defmodule Apiary.Operation do
           required: param_spec(),
           optional: param_spec(),
           body: nil | :json | :urlencoded | :binary,
-          body_required: boolean
+          body_required: boolean,
+          schemas: %{optional(atom) => String.t()}
         }
 
   @type params :: %{optional(atom) => term}
@@ -58,7 +63,12 @@ defmodule Apiary.Operation do
           required: required,
           optional: optional,
           body: body,
-          body_required: body_required
+          body_required: body_required,
+          schemas:
+            Map.merge(
+              query_schemas(op_schema, schema, json_ptr),
+              body_schema(op_schema, json_ptr)
+            )
         }
 
       _ ->
@@ -95,6 +105,45 @@ defmodule Apiary.Operation do
     raise ArgumentError, "a parameter object needs a `name` and an `in` (got #{inspect(param)})"
   end
 
+  # Where each query parameter's schema lives, for the ones that declare
+  # one. The pointer goes to the parameter as written -- through its $ref
+  # if it has one -- so a $ref inside the schema still resolves against
+  # the whole document.
+  defp query_schemas(op_schema, schema, op_ptr) do
+    op_schema
+    |> Map.get("parameters", [])
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {param, index} ->
+      ptr = JsonPtr.join(op_ptr, ["parameters", "#{index}"])
+
+      case follow_ref(param, schema, ptr) do
+        {%{"in" => "query", "name" => name, "schema" => _}, ptr} ->
+          [{String.to_atom(name), JsonPtr.to_path(JsonPtr.join(ptr, "schema"))}]
+
+        _ ->
+          []
+      end
+    end)
+    |> Map.new()
+  end
+
+  defp follow_ref(%{"$ref" => ref}, schema, _ptr) do
+    ptr = JsonPtr.from_uri(ref)
+    follow_ref(JsonPtr.resolve_json!(schema, ptr), schema, ptr)
+  end
+
+  defp follow_ref(param, _schema, ptr), do: {param, ptr}
+
+  @body_schema ["requestBody", "content", "application/json", "schema"]
+
+  defp body_schema(op_schema, op_ptr) do
+    if get_in(op_schema, @body_schema) do
+      %{body: JsonPtr.to_path(JsonPtr.join(op_ptr, @body_schema))}
+    else
+      %{}
+    end
+  end
+
   defp find_request_body(%{"requestBody" => %{"content" => content} = request_body}) do
     body_type =
       cond do
@@ -112,6 +161,16 @@ defmodule Apiary.Operation do
   end
 
   defp find_request_body(_), do: {nil, false}
+
+  @doc false
+  # Called by generated functions with a validator's result. Raising
+  # keeps it with the other refusals, which the generated function turns
+  # into `{:error, exception}`.
+  def check!(_key, :ok), do: :ok
+
+  def check!(key, {:error, error}) do
+    raise ArgumentError, "#{key} does not match its schema: #{inspect(error)}"
+  end
 
   @spec request(t, map) :: {:ok, Req.Request.t()} | {:error, term}
   @doc """
